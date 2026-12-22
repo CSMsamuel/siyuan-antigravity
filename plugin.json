@@ -1,0 +1,32 @@
+{
+  "name": "siyuan-antigravity",
+  "author": "CSMsamuel",
+  "url": "https://github.com/CSMsamuel/siyuan-antigravity",
+  "version": "1.0.0",
+  "minAppVersion": "3.8.5",
+  "backends": ["windows", "linux", "darwin"],
+  "frontends": ["desktop", "desktop-window"],
+  "disabledInPublish": true,
+  "displayName": {
+    "default": "Antigravity",
+    "zh-CN": "Antigravity 智能助手"
+  },
+  "description": {
+    "default": "Native Google Antigravity sidebar inside SiYuan Note via official ACP (no Gemini API key needed). Attach blocks, selections, or clipboard images, render LaTeX math, inspect quota, and write structured SiYuan docs directly.",
+    "zh-CN": "通过官方 ACP 协议在思源桌面端原生使用 Google Antigravity（免 Gemini API Key，复用 Google 账号与订阅额度）。支持传块、划词、拖块与内存截图对话，内置公式渲染、额度查看、权限分级与指定目录生成思源文档。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README_zh_CN.md"
+  },
+  "icon": "icon.png",
+  "preview": "preview.png",
+  "keywords": [
+    "antigravity",
+    "gemini",
+    "acp",
+    "agent",
+    "ai",
+    "mcp"
+  ]
+}

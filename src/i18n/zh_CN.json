@@ -1,0 +1,19 @@
+{
+  "dockTitle": "Antigravity",
+  "sendBlockToAgy": "发送到 Antigravity（当前块）",
+  "sendBlockWithChildrenToAgy": "发送到 Antigravity（含子块）",
+  "sendDocToAgy": "发送当前文档到 Antigravity",
+  "sendSelectionToAgy": "发送选中文本到 Antigravity",
+  "toggleFullscreen": "切换 Antigravity 全屏显示",
+  "openInNewWindow": "在新窗口中打开 Antigravity",
+  "processDisplayMode": "思维链显示",
+  "sendShortcut": "发送快捷键",
+  "customInstructions": "自定义偏好指令",
+  "customInstructionsDesc": "新建对话首轮自动附带，留空不注入",
+  "permissionPolicy": "工具权限策略",
+  "autoConnect": "打开面板时自动连接",
+  "autoConnectDesc": "",
+  "agyPath": "agy 路径",
+  "workingDir": "工作目录",
+  "workingDirDesc": "默认使用系统临时目录，与思源数据隔离"
+}

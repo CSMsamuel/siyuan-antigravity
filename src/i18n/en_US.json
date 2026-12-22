@@ -1,0 +1,19 @@
+{
+  "dockTitle": "Antigravity",
+  "sendBlockToAgy": "Send to Antigravity (Block)",
+  "sendBlockWithChildrenToAgy": "Send to Antigravity (Block + Children)",
+  "sendDocToAgy": "Send Current Document to Antigravity",
+  "sendSelectionToAgy": "Send Selected Text to Antigravity",
+  "toggleFullscreen": "Toggle Antigravity Fullscreen",
+  "openInNewWindow": "Open Antigravity in New Window",
+  "processDisplayMode": "Thinking Display",
+  "sendShortcut": "Send Shortcut",
+  "customInstructions": "Custom Instructions",
+  "customInstructionsDesc": "Automatically included on the first turn of each new chat",
+  "permissionPolicy": "Tool Permission Policy",
+  "autoConnect": "Auto-connect on open",
+  "autoConnectDesc": "",
+  "agyPath": "agy Path",
+  "workingDir": "Working Directory",
+  "workingDirDesc": "Uses an isolated system temp folder by default"
+}
