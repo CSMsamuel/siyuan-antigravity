@@ -1,5 +1,7 @@
 # Antigravity for SiYuan
 
+**English** | [简体中文](./README_zh_CN.md)
+
 Use **Google Antigravity** natively inside **SiYuan Note Desktop** via the official **Agent Client Protocol (ACP)** — **no Gemini API key required**. It reuses your local `agy` Google sign-in and subscription quota while integrating directly with SiYuan blocks, notebooks, and the official SiYuan MCP plugin.
 
 > **Notice**

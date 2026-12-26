@@ -1,5 +1,7 @@
 # Antigravity 智能助手
 
+[English](./README.md) | **简体中文**
+
 在 **思源笔记桌面端** 原生使用 **Google Antigravity** ——通过官方 **Agent Client Protocol (ACP)** 连接本机 `agy`，**无需填写 Gemini API Key**，直接复用本机 Google 账号与订阅额度，并与思源笔记块、目录及官方 MCP 协同工作。
 
 > **说明**
