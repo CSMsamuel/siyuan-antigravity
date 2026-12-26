@@ -8,7 +8,13 @@ import {
   readArtifactByPath,
   stageArtifactFeedbackDraft,
 } from "../acp/artifactService";
-import { localizePermissionOptionLabel } from "../acp/permissionPolicy";
+import { isExistingDirectory, pickLocalDirectory } from "../acp/nodeRuntime";
+import {
+  formatWorkspaceFolderName,
+  localizePermissionOptionLabel,
+  normalizeFsPath,
+  normalizeWorkspaceDirs,
+} from "../acp/permissionPolicy";
 import {
   type AccountQuotaSnapshot,
   fetchAccountQuota,
@@ -39,6 +45,7 @@ import {
   isTextReadableFile,
 } from "../context/fileAttachments";
 import {
+  getPermissionPolicyDisplay,
   normalizePermissionPolicy,
   normalizeSendShortcut,
   PERMISSION_POLICY_OPTIONS,
@@ -132,7 +139,7 @@ export class ChatDockView {
   private sessionSearchQuery = "";
   private openQuotaMenu = false;
   private openMoreMenu = false;
-  private openComposerMenu: "plus" | "model" | "mode" | "perm" | null = null;
+  private openComposerMenu: "plus" | "model" | "mode" | "workspace" | "perm" | null = null;
   private slashMatches: Array<{ name: string; description: string }> = [];
   private slashSelectedIdx = 0;
 
@@ -873,12 +880,12 @@ export class ChatDockView {
       void this.acpService.loadSession(sid, title);
     });
 
-    // Composer toolbar trigger buttons (+ menu, unified model+effort pill, mode icon, permission shield)
+    // Composer toolbar trigger buttons (+ menu, unified model+effort pill, mode, workspace, permission)
     this.rootEl.querySelector(".agy-toolbar-left")!.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-composer-menu]");
       if (!btn || btn.disabled) return;
       this.hideTooltip();
-      const menu = btn.dataset.composerMenu as "plus" | "model" | "mode" | "perm";
+      const menu = btn.dataset.composerMenu as "plus" | "model" | "mode" | "workspace" | "perm";
       this.toggleComposerMenu(menu);
     });
 
@@ -937,16 +944,67 @@ export class ChatDockView {
         return;
       }
 
+      const wsAction = target.closest<HTMLElement>("[data-workspace-action]");
+      if (wsAction) {
+        const action = wsAction.dataset.workspaceAction;
+        if (action === "clear") {
+          this.closeComposerMenu();
+          void this.acpService.setSessionWorkspaceDirs([]).catch((err) => {
+            showToast(`更新工作文件夹失败：${err?.message || err}`, 4000, "error");
+          });
+        } else if (action === "pick") {
+          void this.handlePickWorkspaceFolder();
+        }
+        return;
+      }
+
+      const removeWsBtn = target.closest<HTMLElement>("[data-remove-workspace-idx]");
+      if (removeWsBtn) {
+        const idx = Number.parseInt(removeWsBtn.dataset.removeWorkspaceIdx || "-1", 10);
+        const cur = this.acpService.store.getState().workspaceDirs;
+        if (!Number.isNaN(idx) && idx >= 0 && idx < cur.length) {
+          const next = cur.filter((_, i) => i !== idx);
+          void this.acpService
+            .setSessionWorkspaceDirs(next)
+            .then(() => {
+              if (this.openComposerMenu === "workspace") {
+                this.renderComposerPopover(this.acpService.store.getState());
+              }
+            })
+            .catch((err) => {
+              showToast(`移除工作文件夹失败：${err?.message || err}`, 4000, "error");
+            });
+        }
+        return;
+      }
+
+      const addRecentWs = target.closest<HTMLElement>("[data-add-workspace-dir]");
+      if (addRecentWs && addRecentWs.dataset.addWorkspaceDir) {
+        const dir = addRecentWs.dataset.addWorkspaceDir;
+        if (!isExistingDirectory(dir)) {
+          showToast("该目录已不存在，请重新选择文件夹", 3200, "warn");
+          return;
+        }
+        const cur = this.acpService.store.getState().workspaceDirs;
+        const next = normalizeWorkspaceDirs([...cur, dir]);
+        this.closeComposerMenu();
+        void this.acpService.setSessionWorkspaceDirs(next).catch((err) => {
+          showToast(`添加工作文件夹失败：${err?.message || err}`, 4000, "error");
+        });
+        return;
+      }
+
       const permChoice = target.closest<HTMLButtonElement>("[data-set-perm]");
       if (permChoice && permChoice.dataset.setPerm) {
-        const prevPolicy = this.acpService.store.getState().permissionPolicy;
+        const curState = this.acpService.store.getState();
+        const prevPolicy = curState.permissionPolicy;
         const nextPolicy = normalizePermissionPolicy(permChoice.dataset.setPerm);
         this.closeComposerMenu();
         if (nextPolicy === "allow_all" && prevPolicy !== "allow_all") {
           openConfirmDialog({
             title: "确认开启「Allow all（高危）」",
             contentHtml:
-              "开启后，<strong>仅当前对话</strong>中 AI 调用本机终端命令、磁盘文件读写及其他外部 MCP 将跳过弹窗直接执行（不影响其他并发或新建对话）。<br/><br/>日常整理笔记建议选择「SiYuan R/W」。确定仅为当前会话放行全部工具权限吗？",
+              "开启后，<strong>仅当前对话</strong>中 AI 调用本机终端命令、磁盘文件读写及其他外部 MCP 将跳过弹窗直接执行（不影响其他并发或新建对话）。<br/><br/>日常整理笔记与工作区文件建议选择「Read/Write」。确定仅为当前会话放行全部工具权限吗？",
             confirmLabel: "确认",
             danger: true,
             onConfirm: () => {
@@ -1294,7 +1352,7 @@ export class ChatDockView {
     this.syncComposerMenuActiveBtn();
   }
 
-  private toggleComposerMenu(menu: "plus" | "model" | "mode" | "perm"): void {
+  private toggleComposerMenu(menu: "plus" | "model" | "mode" | "workspace" | "perm"): void {
     this.closeSlashMenu();
     if (this.openComposerMenu === menu) {
       this.closeComposerMenu();
@@ -1448,11 +1506,81 @@ export class ChatDockView {
       return;
     }
 
-    if (menu === "perm") {
-      const curPolicy = state.permissionPolicy;
+    if (menu === "workspace") {
+      const dirs = state.workspaceDirs;
+
+      if (dirs.length === 0) {
+        const recentCandidates = this.settingsManager.get().recentWorkspaceDirs.slice(0, 4);
+        const recentHtml =
+          recentCandidates.length > 0
+            ? `<div class="agy-menu-sep"></div>
+               <div class="agy-cpop-section-head"><span>最近</span></div>
+               <div class="agy-cpop-group">
+                 ${recentCandidates
+                   .map((dir) => {
+                     const name = formatWorkspaceFolderName(dir);
+                     return `
+                       <button type="button" class="agy-cpop-item agy-cpop-item-compact" data-add-workspace-dir="${escapeHtml(dir)}" data-tip="${escapeHtml(dir)}">
+                         <span class="agy-cpop-icon">${ICONS.folder}</span>
+                         <span class="agy-cpop-title">${escapeHtml(name)}</span>
+                       </button>
+                     `;
+                   })
+                   .join("")}
+               </div>`
+            : "";
+
+        this.composerPopoverEl.innerHTML = `
+          <div class="agy-cpop-group">
+            <button type="button" class="agy-cpop-item" data-workspace-action="pick">
+              <span class="agy-cpop-icon">${ICONS.folderPlus}</span>
+              <span class="agy-cpop-title">添加工作文件夹…</span>
+            </button>
+          </div>
+          ${recentHtml}
+        `;
+        return;
+      }
+
+      const mountedRowsHtml = dirs
+        .map((dir, idx) => {
+          const name = formatWorkspaceFolderName(dir);
+          return `
+            <div class="agy-cpop-ws-row" data-tip="${escapeHtml(dir)}">
+              <span class="agy-cpop-icon agy-cpop-ws-active-icon">${ICONS.folderOpen}</span>
+              <span class="agy-cpop-title">${escapeHtml(name)}</span>
+              <button type="button" class="agy-cpop-ws-remove" data-remove-workspace-idx="${idx}" data-tip="移除">${ICONS.close}</button>
+            </div>
+          `;
+        })
+        .join("");
+
       this.composerPopoverEl.innerHTML = `
         <div class="agy-cpop-group">
-          ${PERMISSION_POLICY_OPTIONS.map((opt) => {
+          ${mountedRowsHtml}
+          <button type="button" class="agy-cpop-item" data-workspace-action="pick">
+            <span class="agy-cpop-icon">${ICONS.folderPlus}</span>
+            <span class="agy-cpop-title">添加工作文件夹…</span>
+          </button>
+        </div>
+        <div class="agy-menu-sep"></div>
+        <div class="agy-cpop-group">
+          <button type="button" class="agy-cpop-item" data-workspace-action="clear">
+            <span class="agy-cpop-icon">${ICONS.folderOff}</span>
+            <span class="agy-cpop-title">不使用工作文件夹</span>
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    if (menu === "perm") {
+      const curPolicy = state.permissionPolicy;
+      const hasWorkspaces = state.workspaceDirs.length > 0;
+      this.composerPopoverEl.innerHTML = `
+        <div class="agy-cpop-group">
+          ${PERMISSION_POLICY_OPTIONS.map((rawOpt) => {
+            const opt = getPermissionPolicyDisplay(rawOpt.value, hasWorkspaces);
             const active = opt.value === curPolicy;
             const icon =
               opt.value === "allow_all"
@@ -1475,6 +1603,27 @@ export class ChatDockView {
           }).join("")}
         </div>
       `;
+    }
+  }
+
+  private async handlePickWorkspaceFolder(): Promise<void> {
+    const cur = this.acpService.store.getState().workspaceDirs;
+    this.closeComposerMenu();
+    try {
+      const chosen = await pickLocalDirectory(cur[cur.length - 1]);
+      if (!chosen) return;
+      const normChosen = normalizeFsPath(chosen);
+      const alreadyMounted = cur.some(
+        (d) => normalizeFsPath(d).toLowerCase() === normChosen.toLowerCase(),
+      );
+      if (alreadyMounted) {
+        showToast("该工作文件夹已在当前会话中", 2000, "info");
+        return;
+      }
+      const next = normalizeWorkspaceDirs([...cur, chosen]);
+      await this.acpService.setSessionWorkspaceDirs(next);
+    } catch (err: any) {
+      showToast(err?.message || "选择工作文件夹失败", 3500, "warn");
     }
   }
 
@@ -4371,8 +4520,9 @@ export class ChatDockView {
   private renderConfigBar(options: AcpConfigOption[], disabled: boolean): void {
     const state = this.acpService.store.getState();
     const policy = state.permissionPolicy;
-    const policyMeta =
-      PERMISSION_POLICY_OPTIONS.find((o) => o.value === policy) || PERMISSION_POLICY_OPTIONS[0];
+    const workspaceDirs = state.workspaceDirs;
+    const hasWorkspaces = workspaceDirs.length > 0;
+    const policyMeta = getPermissionPolicyDisplay(policy, hasWorkspaces);
     const ctrl = buildComposerControlState(options);
 
     const modelLabel = ctrl.model?.currentLabel || "";
@@ -4386,6 +4536,7 @@ export class ChatDockView {
       ctrl.thoughtLevel?.choices.length ?? 0,
       modeLabel,
       isPlan ? 1 : 0,
+      workspaceDirs.join(","),
       policy,
       disabled ? 1 : 0,
       this.openComposerMenu || "",
@@ -4408,6 +4559,17 @@ export class ChatDockView {
           )}"${disabled ? " disabled" : ""}>${ICONS.listChecks}</button>`
         : "";
 
+      const wsTip = hasWorkspaces
+        ? workspaceDirs.length === 1
+          ? `工作文件夹 · ${formatWorkspaceFolderName(workspaceDirs[0])}`
+          : `工作文件夹 · ${formatWorkspaceFolderName(workspaceDirs[0])} 等 ${workspaceDirs.length} 个`
+        : "工作文件夹 · 未使用";
+      const wsCountHtml =
+        workspaceDirs.length > 1
+          ? `<span class="agy-cfg-count">${workspaceDirs.length}</span>`
+          : "";
+      const wsBtnHtml = `<button type="button" class="agy-tool-ghost-btn agy-cfg-icon-btn${hasWorkspaces ? " agy-cfg-icon-active" : ""}${this.openComposerMenu === "workspace" ? " agy-composer-trigger-open" : ""}" data-composer-menu="workspace" data-tip="${escapeHtml(wsTip)}">${hasWorkspaces ? ICONS.folderOpen : ICONS.folderOff}${wsCountHtml}</button>`;
+
       const permIcon =
         policy === "allow_all"
           ? ICONS.shieldAlert
@@ -4427,7 +4589,7 @@ export class ChatDockView {
         `${policyMeta.shortLabel} · ${policyMeta.description}`,
       )}">${permIcon}</button>`;
 
-      this.configBarEl.innerHTML = modelBtnHtml + modeBtnHtml + permBtnHtml;
+      this.configBarEl.innerHTML = modelBtnHtml + modeBtnHtml + wsBtnHtml + permBtnHtml;
     }
 
     if (this.openComposerMenu && this.openComposerMenu !== "plus") {

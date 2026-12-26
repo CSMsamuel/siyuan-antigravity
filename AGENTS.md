@@ -9,7 +9,7 @@ Project guidelines for AI agents working on `siyuan-antigravity`.
   - Keep dialogs single-purpose and calm: prefer flat hover-interactive lists and focused view switching (e.g. list view ↔ editor view) over stacked CRUD forms + boxed card lists.
   - Place composer bottom-toolbar tooltips **below** the toolbar icons so they never cover the user's typing area.
 - **Clean, intentional Chinese/English copy**
-  - Keep user-facing UI concise in Chinese. Only retain English for established proper nouns, units, and explicit compact controls (`Antigravity`, `agy`, `Google`, `MCP`, `Default / Plan`, `Low / Medium / High`, `Read-only / Ask all / SiYuan R/W / Allow all`, `Markdown`, `LaTeX`, `PDF`, `tokens`). Avoid exposing internal protocol jargon (`ACP`, `Artifact`, `OAuth`) in everyday user copy.
+  - Keep user-facing UI concise in Chinese. Only retain English for established proper nouns, units, and explicit compact controls (`Antigravity`, `agy`, `Google`, `MCP`, `Default / Plan`, `Low / Medium / High`, `Ask all / Read-only / Read/Write / Allow all`, `Markdown`, `LaTeX`, `PDF`, `tokens`). Avoid exposing internal protocol jargon (`ACP`, `Artifact`, `OAuth`) in everyday user copy.
 - **Visual & SiYuan Host Consistency**
   - Use crisp unfilled monochrome stroke SVGs (`src/ui/icons.ts`), preserving the sidebar sparkle icon (`ICON_SVG`).
   - Use `data-tip` + `.agy-tooltip` instead of native `title=` tooltips.

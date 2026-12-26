@@ -14,6 +14,6 @@
   "autoConnect": "打开面板时自动连接",
   "autoConnectDesc": "",
   "agyPath": "agy 路径",
-  "workingDir": "工作目录",
-  "workingDirDesc": "默认使用系统临时目录，与思源数据隔离"
+  "workingDir": "默认工作文件夹",
+  "workingDirDesc": "留空则不使用工作文件夹；可在输入框工具栏按对话切换"
 }

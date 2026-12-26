@@ -21,6 +21,8 @@ export interface SessionMetadataState {
   turnTimestamps: Record<string, TurnTimestampEntry[]>;
   /** Kept conversation prefix messages carried across Rewind/Regenerate so reloads never lose pre-rewind turns. */
   rewindPrefixes: Record<string, PersistedPrefixMessage[]>;
+  /** Per-session mounted local workspace folders (empty/omitted means pure SiYuan isolated mode). */
+  workspaceDirs: Record<string, string[]>;
 }
 
 const DEFAULT_META: SessionMetadataState = {
@@ -28,6 +30,7 @@ const DEFAULT_META: SessionMetadataState = {
   pinnedIds: [],
   turnTimestamps: {},
   rewindPrefixes: {},
+  workspaceDirs: {},
 };
 
 const STORAGE_NAME = "session-meta.json";
@@ -42,11 +45,18 @@ export class SessionMetadataCore {
     pinnedIds: [],
     turnTimestamps: {},
     rewindPrefixes: {},
+    workspaceDirs: {},
   };
 
   loadSnapshot(raw: unknown): void {
     if (!raw || typeof raw !== "object") {
-      this.state = { customTitles: {}, pinnedIds: [], turnTimestamps: {}, rewindPrefixes: {} };
+      this.state = {
+        customTitles: {},
+        pinnedIds: [],
+        turnTimestamps: {},
+        rewindPrefixes: {},
+        workspaceDirs: {},
+      };
       return;
     }
     const obj = raw as Record<string, unknown>;
@@ -116,7 +126,21 @@ export class SessionMetadataCore {
         }
       }
     }
-    this.state = { customTitles, pinnedIds, turnTimestamps, rewindPrefixes };
+    const workspaceDirs: Record<string, string[]> = {};
+    if (obj.workspaceDirs && typeof obj.workspaceDirs === "object") {
+      for (const [sid, list] of Object.entries(obj.workspaceDirs as Record<string, unknown>)) {
+        if (!Array.isArray(list) || !sid) continue;
+        const cleaned = [
+          ...new Set(
+            list.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim()),
+          ),
+        ];
+        if (cleaned.length > 0) {
+          workspaceDirs[sid] = cleaned;
+        }
+      }
+    }
+    this.state = { customTitles, pinnedIds, turnTimestamps, rewindPrefixes, workspaceDirs };
   }
 
   getSnapshot(): SessionMetadataState {
@@ -128,11 +152,16 @@ export class SessionMetadataCore {
     for (const [sid, list] of Object.entries(this.state.rewindPrefixes)) {
       rewindPrefixes[sid] = list.map((m) => ({ ...m }));
     }
+    const workspaceDirs: Record<string, string[]> = {};
+    for (const [sid, list] of Object.entries(this.state.workspaceDirs)) {
+      workspaceDirs[sid] = [...list];
+    }
     return {
       customTitles: { ...this.state.customTitles },
       pinnedIds: [...this.state.pinnedIds],
       turnTimestamps,
       rewindPrefixes,
+      workspaceDirs,
     };
   }
 
@@ -184,11 +213,34 @@ export class SessionMetadataCore {
     delete nextTs[sessionId];
     const nextPrefixes = { ...this.state.rewindPrefixes };
     delete nextPrefixes[sessionId];
+    const nextWorkspaces = { ...this.state.workspaceDirs };
+    delete nextWorkspaces[sessionId];
     this.state = {
       customTitles: nextTitles,
       pinnedIds: this.state.pinnedIds.filter((id) => id !== sessionId),
       turnTimestamps: nextTs,
       rewindPrefixes: nextPrefixes,
+      workspaceDirs: nextWorkspaces,
+    };
+  }
+
+  getWorkspaceDirs(sessionId: string): string[] {
+    const list = this.state.workspaceDirs[sessionId];
+    return list ? [...list] : [];
+  }
+
+  setWorkspaceDirs(sessionId: string, dirs: string[]): void {
+    if (!sessionId) return;
+    const nextWorkspaces = { ...this.state.workspaceDirs };
+    const cleaned = [...new Set(dirs.map((d) => d.trim()).filter(Boolean))];
+    if (cleaned.length > 0) {
+      nextWorkspaces[sessionId] = cleaned;
+    } else {
+      delete nextWorkspaces[sessionId];
+    }
+    this.state = {
+      ...this.state,
+      workspaceDirs: nextWorkspaces,
     };
   }
 
@@ -268,12 +320,21 @@ export class SessionMetadataCore {
       delete nextPrefixes[oldSessionId];
       changed = true;
     }
+    const nextWorkspaces = { ...this.state.workspaceDirs };
+    if (nextWorkspaces[oldSessionId]) {
+      if (!nextWorkspaces[newSessionId]) {
+        nextWorkspaces[newSessionId] = nextWorkspaces[oldSessionId];
+      }
+      delete nextWorkspaces[oldSessionId];
+      changed = true;
+    }
     if (changed) {
       this.state = {
         customTitles: nextTitles,
         pinnedIds: nextPinned,
         turnTimestamps: nextTs,
         rewindPrefixes: nextPrefixes,
+        workspaceDirs: nextWorkspaces,
       };
     }
     return changed;
@@ -385,6 +446,15 @@ export class SessionMetadataStore {
 
   async setRewindPrefix(sessionId: string, messages: PersistedPrefixMessage[]): Promise<void> {
     this.core.setRewindPrefix(sessionId, messages);
+    await this.persist();
+  }
+
+  getWorkspaceDirs(sessionId: string): string[] {
+    return this.core.getWorkspaceDirs(sessionId);
+  }
+
+  async setWorkspaceDirs(sessionId: string, dirs: string[]): Promise<void> {
+    this.core.setWorkspaceDirs(sessionId, dirs);
     await this.persist();
   }
 }

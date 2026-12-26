@@ -1,6 +1,6 @@
 import { getFrontend, openTab, openWindow, Plugin, Setting } from "siyuan";
 import { AcpClientService } from "./acp/AcpClientService";
-import { detectAgyBinaryStatus } from "./acp/nodeRuntime";
+import { detectAgyBinaryStatus, pickLocalDirectory } from "./acp/nodeRuntime";
 import { SessionStore } from "./acp/SessionStore";
 import { ContextManager } from "./context/ContextManager";
 import {
@@ -68,6 +68,10 @@ export default class SiYuanAntigravityPlugin extends Plugin {
       save: (sid, entries) => this.sessionMetaStore.setTurnTimestamps(sid, entries),
       loadPrefix: (sid) => this.sessionMetaStore.getRewindPrefix(sid),
       savePrefix: (sid, msgs) => this.sessionMetaStore.setRewindPrefix(sid, msgs),
+    });
+    this.acpService.setWorkspacePersistence({
+      load: (sid) => this.sessionMetaStore.getWorkspaceDirs(sid),
+      save: (sid, dirs) => this.sessionMetaStore.setWorkspaceDirs(sid, dirs),
     });
     this.desktopNotifier = new DesktopNotifier(
       () => this.settingsManager.get().desktopNotifications,
@@ -185,6 +189,21 @@ export default class SiYuanAntigravityPlugin extends Plugin {
         const service = isStandaloneWindow
           ? self.acpService
           : new AcpClientService(self.settingsManager, new SessionStore());
+        if (!isStandaloneWindow) {
+          service.setOnSessionReplaced((oldId, newId) =>
+            self.sessionMetaStore.migrateSession(oldId, newId),
+          );
+          service.setTimestampPersistence({
+            load: (sid) => self.sessionMetaStore.getTurnTimestamps(sid),
+            save: (sid, entries) => self.sessionMetaStore.setTurnTimestamps(sid, entries),
+            loadPrefix: (sid) => self.sessionMetaStore.getRewindPrefix(sid),
+            savePrefix: (sid, msgs) => self.sessionMetaStore.setRewindPrefix(sid, msgs),
+          });
+          service.setWorkspacePersistence({
+            load: (sid) => self.sessionMetaStore.getWorkspaceDirs(sid),
+            save: (sid, dirs) => self.sessionMetaStore.setWorkspaceDirs(sid, dirs),
+          });
+        }
 
         const view = new ChatDockView(
           el,
@@ -674,9 +693,28 @@ export default class SiYuanAntigravityPlugin extends Plugin {
     envBtns.append(checkEnvBtn, authActionBtn);
     envWrap.append(envStatusEl, envBtns);
 
+    const cwdWrap = document.createElement("div");
+    cwdWrap.className = "agy-setting-inline-wrap";
+
     const cwdInput = document.createElement("input");
     cwdInput.className = "b3-text-field fn__flex-center fn__size200";
-    cwdInput.placeholder = "留空使用系统临时目录";
+    cwdInput.placeholder = "留空则不使用工作文件夹";
+
+    const pickCwdBtn = document.createElement("button");
+    pickCwdBtn.type = "button";
+    pickCwdBtn.className = "b3-button b3-button--outline fn__flex-center";
+    pickCwdBtn.textContent = "选择";
+    pickCwdBtn.addEventListener("click", () => {
+      void pickLocalDirectory(cwdInput.value.trim() || undefined)
+        .then((dir) => {
+          if (dir) cwdInput.value = dir;
+        })
+        .catch((err) => {
+          showToast(err?.message || "无法选择文件夹", 3200, "warn");
+        });
+    });
+
+    cwdWrap.append(cwdInput, pickCwdBtn);
 
     const defaults = this.getMainEditorDefaultsSummary();
     const agyStatus = detectAgyBinaryStatus(current.agyPath);
@@ -704,7 +742,8 @@ export default class SiYuanAntigravityPlugin extends Plugin {
             inputFontFamily: inputFontInput.value.trim(),
             inputFontSize: normalizeFontSizeInput(inputSizeInput.value),
           })
-          .then(() => {
+          .then((saved) => {
+            this.acpService.store.setDefaultWorkspaceDirs(saved.defaultWorkspaceDirs);
             showToast("设置已保存并实时生效", 2000, "info");
           });
       },
@@ -857,12 +896,12 @@ export default class SiYuanAntigravityPlugin extends Plugin {
     });
 
     this.setting.addItem({
-      title: this.i18n.workingDir || "工作目录",
+      title: this.i18n.workingDir || "默认工作文件夹",
       description:
-        this.i18n.workingDirDesc || "默认使用系统临时目录，与思源数据隔离",
+        this.i18n.workingDirDesc || "留空则默认不使用工作文件夹；可在输入框工具栏按对话切换",
       createActionElement: () => {
         cwdInput.value = this.settingsManager.get().workingDir;
-        return cwdInput;
+        return cwdWrap;
       },
     });
   }

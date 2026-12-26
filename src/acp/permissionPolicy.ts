@@ -3,6 +3,382 @@ export interface PermissionToolCallLike {
   title?: string;
   kind?: string;
   rawInput?: Record<string, unknown>;
+  locations?: Array<{ path?: string }>;
+}
+
+const WINDOWS_DRIVE_RE = /^[a-zA-Z]:(?:[/\\]|$)/;
+const UNC_PREFIX_RE = /^(\\\\|\/\/)/;
+
+function isWindowsStylePath(p: string): boolean {
+  return WINDOWS_DRIVE_RE.test(p) || UNC_PREFIX_RE.test(p);
+}
+
+/**
+ * Pure cross-platform path normalizer (supports both Windows drive/UNC and POSIX paths
+ * without requiring Node's `path` module in browser/test realms).
+ */
+export function normalizeFsPath(rawPath: string, baseDir?: string): string {
+  const trimmed = (rawPath || "").trim();
+  if (!trimmed) return "";
+
+  const isWin = isWindowsStylePath(trimmed) || (Boolean(baseDir) && isWindowsStylePath(baseDir!));
+  const sep = isWin ? "\\" : "/";
+
+  let combined = trimmed;
+  const isAbs = isWindowsStylePath(trimmed) || trimmed.startsWith("/");
+  if (!isAbs && baseDir && baseDir.trim()) {
+    const cleanBase = baseDir.trim().replace(/[\\/]+$/, "");
+    combined = `${cleanBase}${sep}${trimmed}`;
+  }
+
+  // Normalize separators
+  let s = combined.replace(/[\\/]+/g, "/");
+
+  let prefix = "";
+  if (WINDOWS_DRIVE_RE.test(s)) {
+    prefix = `${s[0].toUpperCase()}:/`;
+    s = s.slice(2).replace(/^\/+/, "");
+  } else if (s.startsWith("//")) {
+    // UNC path //server/share/...
+    const parts = s.slice(2).split("/");
+    const server = parts.shift() || "";
+    const share = parts.shift() || "";
+    prefix = `//${server}/${share}/`;
+    s = parts.join("/");
+  } else if (s.startsWith("/")) {
+    prefix = "/";
+    s = s.slice(1);
+  }
+
+  const stack: string[] = [];
+  for (const part of s.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!prefix) {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(part);
+  }
+
+  const joined = prefix + stack.join("/");
+  const clean = joined.length > prefix.length ? joined.replace(/\/+$/, "") : joined;
+  return isWin ? clean.replace(/\//g, "\\") : clean;
+}
+
+/**
+ * Deduplicates and normalizes a list of workspace folder paths.
+ */
+export function normalizeWorkspaceDirs(dirs?: readonly string[] | null): string[] {
+  if (!Array.isArray(dirs) || dirs.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of dirs) {
+    if (typeof item !== "string") continue;
+    const norm = normalizeFsPath(item);
+    if (!norm) continue;
+    const key = isWindowsStylePath(norm) ? norm.toLowerCase() : norm;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
+/**
+ * Extracts a concise display name for a workspace folder path (basename or drive/root).
+ */
+export function formatWorkspaceFolderName(dirPath: string): string {
+  const norm = normalizeFsPath(dirPath);
+  if (!norm) return "";
+  const stripped = norm.replace(/[\\/]+$/, "");
+  if (!stripped) return norm;
+  if (/^[a-zA-Z]:$/.test(stripped)) return `${stripped}\\`;
+  const parts = stripped.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || norm;
+}
+
+export interface WorkspacePathCheckOptions {
+  /** Optional realpath resolver (e.g. fs.realpathSync) to block symlink escape outside workspace. */
+  resolveRealPath?: (p: string) => string;
+}
+
+/**
+ * Returns true iff `targetPath` resolves strictly inside (or equal to) `workspaceDir`.
+ * Rejects `..` escapes, sibling-prefix tricks (`D:\proj` vs `D:\proj-evil`), drive mismatches,
+ * and (when `resolveRealPath` is supplied) symlink targets pointing outside the workspace.
+ */
+export function isPathWithinWorkspace(
+  targetPath: string,
+  workspaceDir: string,
+  options?: WorkspacePathCheckOptions & { defaultBaseDir?: string },
+): boolean {
+  const rawTarget = (targetPath || "").trim();
+  const rawRoot = (workspaceDir || "").trim();
+  if (!rawTarget || !rawRoot) return false;
+
+  const baseForRelative = options?.defaultBaseDir || rawRoot;
+  let normRoot = normalizeFsPath(rawRoot);
+  let normTarget = normalizeFsPath(rawTarget, baseForRelative);
+  if (!normRoot || !normTarget) return false;
+
+  // Must be an absolute path after normalization (relative path with unresolvable base is rejected)
+  const targetIsAbs = isWindowsStylePath(normTarget) || normTarget.startsWith("/");
+  const rootIsAbs = isWindowsStylePath(normRoot) || normRoot.startsWith("/");
+  if (!targetIsAbs || !rootIsAbs) return false;
+
+  if (options?.resolveRealPath) {
+    try {
+      const realRoot = options.resolveRealPath(normRoot);
+      const realTarget = options.resolveRealPath(normTarget);
+      if (realRoot) normRoot = normalizeFsPath(realRoot);
+      if (realTarget) normTarget = normalizeFsPath(realTarget);
+    } catch {
+      return false;
+    }
+  }
+
+  const winMode = isWindowsStylePath(normRoot) || isWindowsStylePath(normTarget);
+  const cmpRoot = (winMode ? normRoot.toLowerCase() : normRoot).replace(/\\/g, "/");
+  const cmpTarget = (winMode ? normTarget.toLowerCase() : normTarget).replace(/\\/g, "/");
+
+  if (cmpTarget === cmpRoot) return true;
+  const rootWithSlash = cmpRoot.endsWith("/") ? cmpRoot : `${cmpRoot}/`;
+  return cmpTarget.startsWith(rootWithSlash);
+}
+
+/**
+ * Returns true iff `targetPath` resolves strictly inside at least one workspace folder.
+ */
+export function isPathWithinAnyWorkspace(
+  targetPath: string,
+  workspaceDirs: readonly string[],
+  options?: WorkspacePathCheckOptions,
+): boolean {
+  const roots = normalizeWorkspaceDirs(workspaceDirs);
+  if (roots.length === 0) return false;
+  const defaultBaseDir = roots[0];
+  return roots.some((root) =>
+    isPathWithinWorkspace(targetPath, root, { ...options, defaultBaseDir }),
+  );
+}
+
+const WORKSPACE_FS_READONLY_TOOL_NAMES = new Set([
+  "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "list_dir",
+  "list_directory",
+  "find_by_name",
+  "grep_search",
+  "glob",
+  "file_search",
+]);
+
+const WORKSPACE_FS_WRITE_TOOL_NAMES = new Set([
+  "write_file",
+  "write_to_file",
+  "edit_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "create_file",
+  "delete_file",
+  "remove_file",
+  "move_file",
+  "rename_file",
+  "make_directory",
+  "mkdir",
+]);
+
+const WORKSPACE_FS_TOOL_NAMES = new Set([
+  ...WORKSPACE_FS_READONLY_TOOL_NAMES,
+  ...WORKSPACE_FS_WRITE_TOOL_NAMES,
+]);
+
+const NEVER_WORKSPACE_AUTO_TOOLS = new Set([
+  "call_mcp_tool",
+  "run_command",
+  "shell",
+  "bash",
+  "terminal",
+  "execute_command",
+  "invoke_subagent",
+  "define_subagent",
+  "manage_subagents",
+  "run_workflow",
+  "swarm",
+  "schedule",
+  "search_web",
+  "web_fetch",
+  "read_url_content",
+]);
+
+const SINGLE_PATH_KEYS = [
+  "Path",
+  "path",
+  "TargetFile",
+  "targetFile",
+  "FilePath",
+  "filePath",
+  "AbsolutePath",
+  "absolutePath",
+  "DirectoryPath",
+  "directoryPath",
+  "SearchDirectory",
+  "searchDirectory",
+  "SearchPath",
+  "searchPath",
+  "SourcePath",
+  "sourcePath",
+  "DestinationPath",
+  "destinationPath",
+  "OldPath",
+  "oldPath",
+  "NewPath",
+  "newPath",
+  "From",
+  "from",
+  "To",
+  "to",
+  "File",
+  "file",
+  "Dir",
+  "dir",
+  "Directory",
+  "directory",
+];
+
+const ARRAY_PATH_KEYS = ["Paths", "paths", "Files", "files", "TargetFiles", "targetFiles"];
+
+/**
+ * Extracts all candidate filesystem paths targeted by a tool call.
+ */
+export function extractToolCallTargetPaths(toolCall?: PermissionToolCallLike | null): string[] {
+  if (!toolCall) return [];
+  const found: string[] = [];
+  const raw = toolCall.rawInput;
+  if (raw && typeof raw === "object") {
+    for (const key of SINGLE_PATH_KEYS) {
+      const val = raw[key];
+      if (typeof val === "string" && val.trim()) {
+        found.push(val.trim());
+      }
+    }
+    for (const key of ARRAY_PATH_KEYS) {
+      const val = raw[key];
+      if (Array.isArray(val)) {
+        for (const entry of val) {
+          if (typeof entry === "string" && entry.trim()) {
+            found.push(entry.trim());
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(toolCall.locations)) {
+    for (const loc of toolCall.locations) {
+      if (loc && typeof loc.path === "string" && loc.path.trim()) {
+        found.push(loc.path.trim());
+      }
+    }
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Returns true ONLY when the tool call is a read-only local filesystem inspection/search
+ * operation whose EVERY target path resolves strictly inside the session's `workspaceDirs`.
+ * Blocks all writes, edits, deletes, moves, terminal commands, external MCP, and empty paths.
+ */
+export function isWorkspaceReadOnlyToolCall(
+  toolCall: PermissionToolCallLike | null | undefined,
+  workspaceDirs?: readonly string[] | null,
+  options?: WorkspacePathCheckOptions,
+): boolean {
+  if (!toolCall) return false;
+  const roots = normalizeWorkspaceDirs(workspaceDirs);
+  if (roots.length === 0) return false;
+
+  const toolName = (toolCall.name || "").toLowerCase().trim();
+  if (NEVER_WORKSPACE_AUTO_TOOLS.has(toolName) || WORKSPACE_FS_WRITE_TOOL_NAMES.has(toolName)) {
+    return false;
+  }
+  if (
+    toolName.includes("shell") ||
+    toolName.includes("bash") ||
+    toolName.includes("command") ||
+    toolName.includes("terminal") ||
+    toolName.includes("mcp") ||
+    toolName.includes("write") ||
+    toolName.includes("edit") ||
+    toolName.includes("replace") ||
+    toolName.includes("delete") ||
+    toolName.includes("remove") ||
+    toolName.includes("move") ||
+    toolName.includes("rename") ||
+    toolName.includes("create") ||
+    toolName.includes("mkdir")
+  ) {
+    return false;
+  }
+
+  const kind = (toolCall.kind || "").toLowerCase().trim();
+  if (kind === "edit" || kind === "delete" || kind === "move" || kind === "execute") {
+    return false;
+  }
+
+  const isKnownReadTool = WORKSPACE_FS_READONLY_TOOL_NAMES.has(toolName) || kind === "read";
+  if (!isKnownReadTool) return false;
+
+  const targetPaths = extractToolCallTargetPaths(toolCall);
+  if (targetPaths.length === 0) return false;
+
+  return targetPaths.every((p) => isPathWithinAnyWorkspace(p, roots, options));
+}
+
+/**
+ * Returns true ONLY when the tool call is a local filesystem read/write/edit/search/delete/move
+ * operation whose EVERY target path resolves strictly inside the session's `workspaceDirs`.
+ * Always returns false for terminal commands, external MCP calls, web/subagent tools, or empty paths.
+ */
+export function isWorkspaceFilesystemToolCall(
+  toolCall: PermissionToolCallLike | null | undefined,
+  workspaceDirs?: readonly string[] | null,
+  options?: WorkspacePathCheckOptions,
+): boolean {
+  if (!toolCall) return false;
+  const roots = normalizeWorkspaceDirs(workspaceDirs);
+  if (roots.length === 0) return false;
+
+  const toolName = (toolCall.name || "").toLowerCase().trim();
+  if (NEVER_WORKSPACE_AUTO_TOOLS.has(toolName)) return false;
+  if (
+    toolName.includes("shell") ||
+    toolName.includes("bash") ||
+    toolName.includes("command") ||
+    toolName.includes("terminal") ||
+    toolName.includes("mcp")
+  ) {
+    return false;
+  }
+
+  const kind = (toolCall.kind || "").toLowerCase().trim();
+  const isKnownFsTool =
+    WORKSPACE_FS_TOOL_NAMES.has(toolName) ||
+    kind === "read" ||
+    kind === "edit" ||
+    kind === "delete" ||
+    kind === "move";
+  if (!isKnownFsTool) return false;
+
+  const targetPaths = extractToolCallTargetPaths(toolCall);
+  if (targetPaths.length === 0) return false;
+
+  return targetPaths.every((p) => isPathWithinAnyWorkspace(p, roots, options));
 }
 
 const READ_ONLY_SIYUAN_ACTIONS: Record<string, Set<string>> = {
@@ -109,12 +485,20 @@ export type PermissionPolicyModeLike =
 
 /**
  * Evaluates whether a permission request should be auto-approved under the active
- * permission policy and optional per-session SiYuan write grant.
+ * permission policy, optional per-session SiYuan write grant, and optional mounted workspace dirs.
+ *
+ * - `siyuan_readonly` (`Read-only`): auto-approves SiYuan read-only MCP calls AND (when
+ *   `workspaceDirs` is non-empty) read-only local filesystem calls strictly within `workspaceDirs`.
+ * - `siyuan_readwrite` (`Read/Write`): auto-approves SiYuan MCP calls AND (when
+ *   `workspaceDirs` is non-empty) local filesystem R/W calls strictly within `workspaceDirs`.
+ *   Terminal commands, outside paths, and external MCP still prompt.
  */
 export function shouldAutoApproveToolCall(
   policy: PermissionPolicyModeLike,
   toolCall: PermissionToolCallLike | null | undefined,
   sessionAllowSiYuanWrites = false,
+  workspaceDirs: readonly string[] = [],
+  options?: WorkspacePathCheckOptions,
 ): boolean {
   if (policy === "allow_all") {
     return true;
@@ -124,10 +508,12 @@ export function shouldAutoApproveToolCall(
     return true;
   }
   if (policy === "siyuan_readwrite") {
-    return isSiYuan;
+    if (isSiYuan) return true;
+    return isWorkspaceFilesystemToolCall(toolCall, workspaceDirs, options);
   }
   if (policy === "siyuan_readonly") {
-    return isReadOnlySiYuanMcpCall(toolCall);
+    if (isReadOnlySiYuanMcpCall(toolCall)) return true;
+    return isWorkspaceReadOnlyToolCall(toolCall, workspaceDirs, options);
   }
   return false;
 }
@@ -252,19 +638,54 @@ export function describePermissionToolCall(toolCall?: PermissionToolCallLike | n
       detail: raw ? JSON.stringify(raw, null, 2) : "",
     };
   }
-  if (toolName.includes("write") || toolName.includes("edit") || toolName.includes("replace")) {
-    const targetPath =
-      typeof raw?.TargetFile === "string"
-        ? raw.TargetFile
-        : typeof raw?.Path === "string"
-          ? raw.Path
-          : typeof raw?.path === "string"
-            ? raw.path
-            : "";
+  if (toolName.includes("write") || toolName.includes("edit") || toolName.includes("replace") || toolName === "create_file") {
+    const targetPath = extractToolCallTargetPaths(toolCall)[0] || "";
     return {
       headline: "写入或修改本地文件",
       summary: targetPath.trim(),
       badge: toolCall.name || "file",
+      detail: raw ? JSON.stringify(raw, null, 2) : "",
+    };
+  }
+  if (toolName === "delete_file" || toolName === "remove_file" || toolCall.kind === "delete") {
+    const targetPath = extractToolCallTargetPaths(toolCall)[0] || "";
+    return {
+      headline: "删除本地文件",
+      summary: targetPath.trim(),
+      badge: toolCall.name || "file",
+      detail: raw ? JSON.stringify(raw, null, 2) : "",
+    };
+  }
+  if (toolName === "move_file" || toolName === "rename_file" || toolCall.kind === "move") {
+    const paths = extractToolCallTargetPaths(toolCall);
+    return {
+      headline: "移动或重命名本地文件",
+      summary: paths.join(" → "),
+      badge: toolCall.name || "file",
+      detail: raw ? JSON.stringify(raw, null, 2) : "",
+    };
+  }
+  if (toolName === "read_file" || toolName === "view_file" || toolCall.kind === "read") {
+    const targetPath = extractToolCallTargetPaths(toolCall)[0] || "";
+    return {
+      headline: "读取本地文件",
+      summary: targetPath.trim(),
+      badge: toolCall.name || "read",
+      detail: raw ? JSON.stringify(raw, null, 2) : "",
+    };
+  }
+  if (
+    toolName === "list_dir" ||
+    toolName === "list_directory" ||
+    toolName === "find_by_name" ||
+    toolName === "grep_search" ||
+    toolName === "glob"
+  ) {
+    const targetPath = extractToolCallTargetPaths(toolCall)[0] || "";
+    return {
+      headline: "检索本地目录",
+      summary: targetPath.trim(),
+      badge: toolCall.name || "search",
       detail: raw ? JSON.stringify(raw, null, 2) : "",
     };
   }

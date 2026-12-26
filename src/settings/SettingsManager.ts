@@ -10,6 +10,7 @@ import {
   normalizePermissionPolicy,
   normalizeSendShortcut,
   normalizeWideMaxWidth,
+  normalizeWorkspaceDirList,
   type PermissionPolicyMode,
   type SendShortcutMode,
   type WideMaxWidthMode,
@@ -28,6 +29,8 @@ import { DEFAULT_TYPOGRAPHY_SETTINGS, type TypographySettings } from "./typograp
 export interface PluginSettings extends TypographySettings {
   agyPath: string;
   workingDir: string;
+  defaultWorkspaceDirs: string[];
+  recentWorkspaceDirs: string[];
   autoConnect: boolean;
   /** @deprecated Migrated into permissionPolicy; kept synced for backwards compatibility. */
   autoApproveReadOnlySiYuanMcp: boolean;
@@ -46,6 +49,8 @@ export interface PluginSettings extends TypographySettings {
 export const DEFAULT_SETTINGS: PluginSettings = {
   agyPath: "",
   workingDir: "",
+  defaultWorkspaceDirs: [],
+  recentWorkspaceDirs: [],
   autoConnect: true,
   autoApproveReadOnlySiYuanMcp: true,
   permissionPolicy: DEFAULT_PERMISSION_POLICY,
@@ -93,9 +98,21 @@ export class SettingsManager {
           raw.permissionPolicy,
           raw.autoApproveReadOnlySiYuanMcp,
         );
+        const migratedDefaultDirs = Array.isArray(raw.defaultWorkspaceDirs)
+          ? normalizeWorkspaceDirList(raw.defaultWorkspaceDirs)
+          : typeof raw.workingDir === "string" && raw.workingDir.trim()
+            ? normalizeWorkspaceDirList([raw.workingDir.trim()])
+            : [];
+        const recentDirs = normalizeWorkspaceDirList(
+          [...(Array.isArray(raw.recentWorkspaceDirs) ? raw.recentWorkspaceDirs : []), ...migratedDefaultDirs],
+          8,
+        );
         this.settings = {
           ...DEFAULT_SETTINGS,
           ...raw,
+          workingDir: migratedDefaultDirs[0] || "",
+          defaultWorkspaceDirs: migratedDefaultDirs,
+          recentWorkspaceDirs: recentDirs,
           permissionPolicy: policy,
           autoApproveReadOnlySiYuanMcp: policy !== "ask_all",
           sendShortcut: normalizeSendShortcut(raw.sendShortcut),
@@ -125,9 +142,28 @@ export class SettingsManager {
           ? normalizePermissionPolicy(undefined, partial.autoApproveReadOnlySiYuanMcp)
           : this.settings.permissionPolicy;
 
+    const nextDefaultDirs =
+      partial.defaultWorkspaceDirs !== undefined
+        ? normalizeWorkspaceDirList(partial.defaultWorkspaceDirs)
+        : partial.workingDir !== undefined
+          ? partial.workingDir.trim()
+            ? normalizeWorkspaceDirList([
+                partial.workingDir.trim(),
+                ...this.settings.defaultWorkspaceDirs.slice(1),
+              ])
+            : []
+          : this.settings.defaultWorkspaceDirs;
+    const nextRecentDirs =
+      partial.recentWorkspaceDirs !== undefined
+        ? normalizeWorkspaceDirList(partial.recentWorkspaceDirs, 8)
+        : normalizeWorkspaceDirList([...nextDefaultDirs, ...this.settings.recentWorkspaceDirs], 8);
+
     this.settings = {
       ...this.settings,
       ...partial,
+      workingDir: nextDefaultDirs[0] || "",
+      defaultWorkspaceDirs: nextDefaultDirs,
+      recentWorkspaceDirs: nextRecentDirs,
       permissionPolicy: nextPolicy,
       autoApproveReadOnlySiYuanMcp: nextPolicy !== "ask_all",
       sendShortcut: normalizeSendShortcut(partial.sendShortcut ?? this.settings.sendShortcut),

@@ -43,21 +43,21 @@ export interface PermissionPolicyOption {
 
 export const PERMISSION_POLICY_OPTIONS: readonly PermissionPolicyOption[] = [
   {
-    value: "siyuan_readonly",
-    label: "仅思源只读放行（推荐）",
-    shortLabel: "Read-only",
-    description: "思源只读放行，写入需确认",
-  },
-  {
     value: "ask_all",
     label: "全部逐次确认（严格）",
     shortLabel: "Ask all",
     description: "全部工具调用逐次确认",
   },
   {
+    value: "siyuan_readonly",
+    label: "仅思源只读放行（推荐）",
+    shortLabel: "Read-only",
+    description: "思源只读放行，写入需确认",
+  },
+  {
     value: "siyuan_readwrite",
-    label: "思源读写全放行",
-    shortLabel: "SiYuan R/W",
+    label: "读写全放行",
+    shortLabel: "Read/Write",
     description: "思源读写放行，终端仍确认",
   },
   {
@@ -85,6 +85,55 @@ export function normalizePermissionPolicy(
     return "ask_all";
   }
   return DEFAULT_PERMISSION_POLICY;
+}
+
+/**
+ * Returns the context-aware display metadata for a permission policy.
+ * Descriptions adapt cleanly depending on whether local workspace folder(s) are mounted.
+ */
+export function getPermissionPolicyDisplay(
+  mode: PermissionPolicyMode,
+  hasWorkspaces: boolean,
+): PermissionPolicyOption {
+  const base =
+    PERMISSION_POLICY_OPTIONS.find((o) => o.value === mode) ||
+    PERMISSION_POLICY_OPTIONS.find((o) => o.value === DEFAULT_PERMISSION_POLICY)!;
+  if (mode === "siyuan_readonly" && hasWorkspaces) {
+    return {
+      ...base,
+      label: "思源与工作区只读放行（推荐）",
+      shortLabel: "Read-only",
+      description: "思源与工作区只读放行，写入需确认",
+    };
+  }
+  if (mode === "siyuan_readwrite" && hasWorkspaces) {
+    return {
+      ...base,
+      label: "思源与工作区读写全放行",
+      shortLabel: "Read/Write",
+      description: "思源与工作区读写放行，终端仍确认",
+    };
+  }
+  return base;
+}
+
+export function normalizeWorkspaceDirList(value: unknown, maxItems = 12): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = /^[a-zA-Z]:[/\\]/.test(trimmed)
+      ? trimmed.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase()
+      : trimmed.replace(/\/+$/, "");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out;
 }
 
 export function normalizeCustomInstructions(value: unknown): string {

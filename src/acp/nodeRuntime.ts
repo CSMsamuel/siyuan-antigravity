@@ -81,12 +81,113 @@ export function detectAgyBinaryStatus(customPath?: string): {
   }
 }
 
+export function getIsolatedTempWorkingDir(): string {
+  const { path, os } = loadNodeModules();
+  return path.join(os.tmpdir(), "siyuan-antigravity-workspace");
+}
+
 export function resolveSafeWorkingDir(customDir?: string): string {
-  const { fs, path, os } = loadNodeModules();
+  const { fs } = loadNodeModules();
   const trimmed = (customDir || "").trim();
-  const target = trimmed || path.join(os.tmpdir(), "siyuan-antigravity-workspace");
+  const target = trimmed || getIsolatedTempWorkingDir();
   fs.mkdirSync(target, { recursive: true });
   return target;
+}
+
+export function isExistingDirectory(dirPath: string): boolean {
+  if (!dirPath || !dirPath.trim() || !isElectronDesktop()) return false;
+  try {
+    const { fs } = loadNodeModules();
+    return fs.statSync(dirPath.trim()).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves symlinks along the longest existing ancestor of `targetPath` so symlink escapes
+ * are detected even when `targetPath` itself does not exist yet (e.g. `write_file`).
+ */
+export function resolveRealPathSafe(targetPath: string): string {
+  if (!targetPath || !isElectronDesktop()) return targetPath;
+  try {
+    const { fs, path } = loadNodeModules();
+    const resolved = path.resolve(targetPath);
+    const trailing: string[] = [];
+    let cur = resolved;
+    while (true) {
+      try {
+        const real = typeof fs.realpathSync.native === "function"
+          ? fs.realpathSync.native(cur)
+          : fs.realpathSync(cur);
+        return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
+      } catch {
+        const parent = path.dirname(cur);
+        if (parent === cur) {
+          return resolved;
+        }
+        trailing.push(path.basename(cur));
+        cur = parent;
+      }
+    }
+  } catch {
+    return targetPath;
+  }
+}
+
+/**
+ * Opens the native OS directory picker in SiYuan Electron Desktop.
+ * Returns the chosen absolute folder path, `null` when cancelled, or throws if unsupported.
+ */
+export async function pickLocalDirectory(defaultPath?: string): Promise<string | null> {
+  const req = getWindowRequire();
+  if (!req) {
+    throw new Error("仅思源桌面端支持选择本机文件夹");
+  }
+  const dialogOptions: Record<string, unknown> = {
+    title: "选择工作文件夹",
+    properties: ["openDirectory", "createDirectory"],
+  };
+  if (defaultPath && defaultPath.trim() && isExistingDirectory(defaultPath)) {
+    dialogOptions.defaultPath = defaultPath.trim();
+  }
+
+  // 1. Primary path: SiYuan Desktop's built-in `siyuan-get` -> `showOpenDialog` IPC handler
+  try {
+    const electron = req("electron");
+    if (electron?.ipcRenderer && typeof electron.ipcRenderer.invoke === "function") {
+      const res = await electron.ipcRenderer.invoke("siyuan-get", {
+        cmd: "showOpenDialog",
+        ...dialogOptions,
+      });
+      if (res && typeof res === "object") {
+        if (res.canceled) return null;
+        if (Array.isArray(res.filePaths) && typeof res.filePaths[0] === "string" && res.filePaths[0]) {
+          return res.filePaths[0];
+        }
+        return null;
+      }
+    }
+  } catch {
+    // fallback to @electron/remote below
+  }
+
+  // 2. Fallback: @electron/remote dialog (supported by SiYuan Electron main)
+  try {
+    const remote = req("@electron/remote");
+    if (remote?.dialog && typeof remote.dialog.showOpenDialog === "function") {
+      const res = await remote.dialog.showOpenDialog(dialogOptions);
+      if (res?.canceled) return null;
+      if (Array.isArray(res?.filePaths) && typeof res.filePaths[0] === "string" && res.filePaths[0]) {
+        return res.filePaths[0];
+      }
+      return null;
+    }
+  } catch {
+    // fall through
+  }
+
+  throw new Error("无法调起系统文件夹选择窗口，请在插件设置中手动填写路径");
 }
 
 /**

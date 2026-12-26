@@ -36,13 +36,20 @@ import {
   TURN_RETRY_POLICY,
 } from "../src/acp/networkResilience.ts";
 import {
+  formatWorkspaceFolderName,
+  isPathWithinAnyWorkspace,
+  isPathWithinWorkspace,
   isReadOnlySiYuanMcpCall,
   isSiYuanMcpCall,
+  isWorkspaceFilesystemToolCall,
+  isWorkspaceReadOnlyToolCall,
   describePermissionToolCall,
   localizePermissionOptionLabel,
+  normalizeWorkspaceDirs,
   shouldAutoApproveToolCall,
 } from "../src/acp/permissionPolicy.ts";
 import {
+  getPermissionPolicyDisplay,
   normalizeCustomInstructions,
   normalizeDesktopNotificationMode,
   normalizePermissionPolicy,
@@ -1967,4 +1974,179 @@ test("v0.7.0: custom quick prompts support add/update/delete while protecting bu
   assert.equal(merged.length, QUICK_PROMPTS.length + 2);
   assert.equal(merged[0].isCustom, false);
   assert.equal(merged[merged.length - 1].isCustom, true);
+});
+
+test("v1.0.1: workspace path containment blocks traversal, sibling-prefix, drive mismatch, and symlink escapes", () => {
+  const roots = normalizeWorkspaceDirs(["D:\\work\\repo\\", "d:/work/repo", "D:\\work\\docs"]);
+  assert.deepEqual(roots, ["D:\\work\\repo", "D:\\work\\docs"]);
+  assert.equal(formatWorkspaceFolderName("D:\\work\\repo\\"), "repo");
+  assert.equal(formatWorkspaceFolderName("C:\\"), "C:\\");
+
+  // Inside workspace (Windows case-insensitive, mixed slashes, relative path)
+  assert.equal(isPathWithinWorkspace("d:/work/repo/src/index.ts", "D:\\work\\repo"), true);
+  assert.equal(isPathWithinWorkspace("D:\\work\\repo", "D:\\work\\repo"), true);
+  assert.equal(isPathWithinAnyWorkspace("src/app.ts", roots), true);
+  assert.equal(isPathWithinAnyWorkspace("D:\\work\\docs\\notes.md", roots), true);
+
+  // Escapes: sibling prefix, parent traversal, drive mismatch
+  assert.equal(isPathWithinWorkspace("D:\\work\\repo-evil\\secret.txt", "D:\\work\\repo"), false);
+  assert.equal(isPathWithinWorkspace("D:\\work\\repo\\..\\secret.txt", "D:\\work\\repo"), false);
+  assert.equal(isPathWithinWorkspace("..\\secret.txt", "D:\\work\\repo"), false);
+  assert.equal(isPathWithinWorkspace("C:\\work\\repo\\a.txt", "D:\\work\\repo"), false);
+
+  // POSIX paths
+  assert.equal(isPathWithinWorkspace("/home/demo/proj/a/b.ts", "/home/demo/proj"), true);
+  assert.equal(isPathWithinWorkspace("/home/demo/proj2/a.ts", "/home/demo/proj"), false);
+  assert.equal(isPathWithinWorkspace("/home/demo/proj/../etc/passwd", "/home/demo/proj"), false);
+
+  // Symlink escape detection via resolveRealPath
+  const fakeRealPath = (p) =>
+    p.toLowerCase().includes("linked-out") ? "C:\\Users\\demo\\secrets\\key.txt" : p;
+  assert.equal(
+    isPathWithinWorkspace("D:\\work\\repo\\linked-out\\key.txt", "D:\\work\\repo", {
+      resolveRealPath: fakeRealPath,
+    }),
+    false,
+  );
+});
+
+test("v1.0.1: Read-only and Read/Write dynamically scope to mounted workspaces and degrade strictly when empty", () => {
+  const ws = ["D:\\work\\project"];
+  const readInside = {
+    name: "read_file",
+    kind: "read",
+    rawInput: { Path: "D:\\work\\project\\src\\app.ts" },
+  };
+  const grepInside = {
+    name: "grep_search",
+    kind: "search",
+    rawInput: { SearchPath: "D:\\work\\project\\src" },
+  };
+  const readOutside = {
+    name: "read_file",
+    kind: "read",
+    rawInput: { Path: "D:\\work\\other\\secret.txt" },
+  };
+  const writeInside = {
+    name: "write_file",
+    kind: "edit",
+    rawInput: { Path: "D:\\work\\project\\README.md", Content: "hi" },
+  };
+  const writeOutside = {
+    name: "write_file",
+    kind: "edit",
+    rawInput: { Path: "D:\\work\\other\\hack.md", Content: "no" },
+  };
+  const moveEscape = {
+    name: "move_file",
+    kind: "move",
+    rawInput: { SourcePath: "D:\\work\\project\\a.md", DestinationPath: "D:\\work\\outside\\a.md" },
+  };
+  const shellInside = {
+    name: "run_command",
+    kind: "execute",
+    rawInput: { CommandLine: "dir", Cwd: "D:\\work\\project" },
+  };
+  const externalMcp = {
+    name: "call_mcp_tool",
+    kind: "read",
+    rawInput: { ServerName: "other_mcp", ToolName: "read", Arguments: { path: "D:\\work\\project\\a.md" } },
+  };
+  const siyuanWrite = {
+    name: "call_mcp_tool",
+    rawInput: { ServerName: "siyuan_workspace", ToolName: "document", Arguments: { action: "create" } },
+  };
+  const noPathFs = {
+    name: "write_file",
+    kind: "edit",
+    rawInput: { Content: "missing path" },
+  };
+
+  // Without workspace folders -> strictly SiYuan-only (no local workspace auto-approval)
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", siyuanWrite, false, []), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", writeInside, false, []), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", readInside, false, []), false);
+  assert.equal(isWorkspaceFilesystemToolCall(writeInside, []), false);
+  assert.equal(isWorkspaceReadOnlyToolCall(readInside, []), false);
+
+  // Read-only with workspace folders -> approves inside-workspace reads ONLY; blocks writes/outside/shell/MCP
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", readInside, false, ws), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", grepInside, false, ws), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", readOutside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", writeInside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", shellInside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readonly", externalMcp, false, ws), false);
+
+  // Read/Write with workspace folders -> approves SiYuan + inside-workspace R/W ONLY
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", siyuanWrite, false, ws), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", readInside, false, ws), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", writeInside, false, ws), true);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", writeOutside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", moveEscape, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", shellInside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", externalMcp, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("siyuan_readwrite", noPathFs, false, ws), false);
+
+  // Ask all always prompts
+  assert.equal(shouldAutoApproveToolCall("ask_all", readInside, false, ws), false);
+  assert.equal(shouldAutoApproveToolCall("ask_all", writeInside, false, ws), false);
+
+  // Dynamic policy labels & descriptions
+  assert.equal(getPermissionPolicyDisplay("siyuan_readwrite", false).shortLabel, "Read/Write");
+  assert.equal(getPermissionPolicyDisplay("siyuan_readwrite", true).shortLabel, "Read/Write");
+  assert.match(getPermissionPolicyDisplay("siyuan_readwrite", false).description, /思源读写/);
+  assert.match(getPermissionPolicyDisplay("siyuan_readwrite", true).description, /思源与工作区读写/);
+  assert.equal(getPermissionPolicyDisplay("siyuan_readonly", false).shortLabel, "Read-only");
+  assert.match(getPermissionPolicyDisplay("siyuan_readonly", false).description, /思源只读/);
+  assert.match(getPermissionPolicyDisplay("siyuan_readonly", true).description, /思源与工作区只读/);
+});
+
+test("v1.0.1: per-session workspaceDirs stay isolated across concurrent sessions and persist in metadata", () => {
+  const store = new SessionStore();
+  store.setDefaultWorkspaceDirs(["D:\\work\\default-proj"]);
+
+  store.setSessionInitialized({ sessionId: "s-ws-a", resetMessages: true });
+  assert.deepEqual(store.getState().workspaceDirs, ["D:\\work\\default-proj"]);
+
+  // Mount a second folder strictly on session A
+  store.setSessionWorkspaceDirs(["D:\\work\\default-proj", "D:\\work\\extra"], "s-ws-a");
+  assert.deepEqual(store.getSessionWorkspaceDirs("s-ws-a"), [
+    "D:\\work\\default-proj",
+    "D:\\work\\extra",
+  ]);
+
+  // Create session B with no workspace folder ("不使用工作文件夹")
+  store.setSessionInitialized({ sessionId: "s-ws-b", resetMessages: true, workspaceDirs: [] });
+  assert.deepEqual(store.getState().workspaceDirs, []);
+  // Session A remains untouched
+  assert.deepEqual(store.getSessionWorkspaceDirs("s-ws-a"), [
+    "D:\\work\\default-proj",
+    "D:\\work\\extra",
+  ]);
+
+  // Rewind preserves session workspaces
+  store.switchToSession("s-ws-a");
+  store.setSessionInitialized({ sessionId: "s-ws-a2", resetMessages: false });
+  assert.deepEqual(store.getState().workspaceDirs, ["D:\\work\\default-proj", "D:\\work\\extra"]);
+
+  // Metadata core persistence, migration, and removal
+  const meta = new SessionMetadataCore();
+  meta.setWorkspaceDirs("s-ws-a", ["D:\\work\\default-proj", "D:\\work\\extra"]);
+  const snap = meta.getSnapshot();
+  const meta2 = new SessionMetadataCore();
+  meta2.loadSnapshot(snap);
+  assert.deepEqual(meta2.getWorkspaceDirs("s-ws-a"), ["D:\\work\\default-proj", "D:\\work\\extra"]);
+  assert.equal(meta2.migrateSession("s-ws-a", "s-ws-a2"), true);
+  assert.deepEqual(meta2.getWorkspaceDirs("s-ws-a"), []);
+  assert.deepEqual(meta2.getWorkspaceDirs("s-ws-a2"), ["D:\\work\\default-proj", "D:\\work\\extra"]);
+  meta2.removeSession("s-ws-a2");
+  assert.deepEqual(meta2.getWorkspaceDirs("s-ws-a2"), []);
+
+  // Sanitizer strips mid-session workspace sync tags on history replay
+  assert.equal(
+    sanitizeReplayedUserText(
+      "<session_workspace_folders>\n更新工作文件夹\n</session_workspace_folders>\n\n帮我看一下 src",
+    ),
+    "帮我看一下 src",
+  );
 });

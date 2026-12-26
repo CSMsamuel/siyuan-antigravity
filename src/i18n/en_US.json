@@ -14,6 +14,6 @@
   "autoConnect": "Auto-connect on open",
   "autoConnectDesc": "",
   "agyPath": "agy Path",
-  "workingDir": "Working Directory",
-  "workingDirDesc": "Uses an isolated system temp folder by default"
+  "workingDir": "Default Workspace Folder",
+  "workingDirDesc": "Leave empty for SiYuan-only mode; switch per chat in the composer toolbar"
 }

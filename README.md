@@ -17,10 +17,25 @@ Use **Google Antigravity** natively inside **SiYuan Note Desktop** via the offic
   Send context via block menu (block / with children / multi-select), text selection, block drag-and-drop, active document, local files, or in-memory `Ctrl+V` screenshots (never saved to SiYuan `data/assets/`).
 - **Direct Document Generation & Export**
   Pick a target notebook and multi-level folder path to let Antigravity write structured SiYuan notes directly; copy, regenerate, append to the current document, save as a new document, export full conversations, and jump to `((block-id))` references.
-- **Plan Review & Tiered Tool Permissions**
-  Review and comment on `implementation_plan.md` before execution, and isolate 4-tier tool permissions per session (`Read-only`, `Ask all`, `SiYuan R/W`, `Allow all`).
+- **Workspace Folders, Plan Review & Tiered Permissions**
+  Mount local workspace folders per session or stay in SiYuan-only mode; review and comment on `implementation_plan.md` before execution, with 4-tier tool permissions isolated per session.
 - **Session Management & Flexible Views**
   Manage conversation history, rewind or regenerate turns, and switch smoothly between the sidebar, fullscreen (`Alt+Shift+F`), and standalone windows.
+
+---
+
+## Workspace Folders & Tool Permissions
+
+Mount one or more local workspace folders per session from the composer toolbar—or choose **No workspace folder** for SiYuan-only mode. Both workspace folders and permission policies are isolated per session:
+
+| Permission Policy | SiYuan Notes (Read) | SiYuan Notes (Write) | Workspace Folder(s) (Read) | Workspace Folder(s) (Write) | Outside Paths / Terminal / Other MCP |
+|---|---|---|---|---|---|
+| `Ask all` | Prompt | Prompt | Prompt | Prompt | Prompt |
+| `Read-only` (default) | Auto-approved | Prompt | Auto-approved when mounted; prompt when none | Prompt | Prompt |
+| `Read/Write` | Auto-approved | Auto-approved | Auto-approved when mounted; prompt when none | Auto-approved when mounted; prompt when none | Prompt |
+| `Allow all` (high risk) | Auto-approved | Auto-approved | Auto-approved | Auto-approved | Auto-approved |
+
+> Under `Read-only` and `Read/Write`, workspace auto-approval applies only when every target path stays strictly inside the mounted workspace folder(s). Path traversal, symlink escapes, terminal commands (`run_command`), and non-SiYuan MCP tools still require confirmation.
 
 ---
 

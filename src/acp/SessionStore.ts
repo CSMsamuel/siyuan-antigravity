@@ -177,6 +177,7 @@ export interface SessionSummary {
   title?: string;
   updatedAt?: string;
   cwd?: string;
+  additionalDirectories?: string[];
 }
 
 export interface SessionState {
@@ -206,6 +207,7 @@ export interface SessionState {
   savedSessions: SessionSummary[];
   permissionPolicy: SessionPermissionPolicy;
   sessionAllowSiYuanWrites: boolean;
+  workspaceDirs: string[];
   runningSessionIds: string[];
   pendingAttentionSessionIds: string[];
   cachedSessionTitles: Record<string, string>;
@@ -232,6 +234,7 @@ interface SessionBucket {
   queuedPrompts: QueuedPromptItem[];
   permissionPolicy: SessionPermissionPolicy;
   sessionAllowSiYuanWrites: boolean;
+  workspaceDirs: string[];
 }
 
 function cloneConfigOptions(opts?: readonly AcpConfigOption[]): AcpConfigOption[] {
@@ -249,6 +252,7 @@ function createEmptyBucket(
     configOptions?: AcpConfigOption[];
     availableCommands?: Array<{ name: string; description: string }>;
     permissionPolicy?: SessionPermissionPolicy;
+    workspaceDirs?: string[];
   },
 ): SessionBucket {
   return {
@@ -272,18 +276,20 @@ function createEmptyBucket(
     queuedPrompts: [],
     permissionPolicy: defaults?.permissionPolicy ?? "siyuan_readonly",
     sessionAllowSiYuanWrites: false,
+    workspaceDirs: defaults?.workspaceDirs ? [...defaults.workspaceDirs] : [],
   };
 }
 
 /**
- * Strips legacy internal wrapper tags (`<previous_conversation_history>`, `<user_custom_instructions>`)
- * from replayed `user_message_chunk` payloads so user bubbles stay clean when loading older sessions.
+ * Strips legacy internal wrapper tags (`<previous_conversation_history>`, `<user_custom_instructions>`,
+ * `<session_workspace_folders>`) from replayed `user_message_chunk` payloads so user bubbles stay clean.
  */
 export function sanitizeReplayedUserText(raw: string): string {
   if (!raw) return "";
   const cleaned = raw
     .replace(/<previous_conversation_history>[\s\S]*?<\/previous_conversation_history>\s*/gi, "")
     .replace(/<user_custom_instructions>[\s\S]*?<\/user_custom_instructions>\s*/gi, "")
+    .replace(/<session_workspace_folders>[\s\S]*?<\/session_workspace_folders>\s*/gi, "")
     .trim();
   return cleaned || raw.trim();
 }
@@ -302,6 +308,7 @@ export class SessionStore {
   private globalConfigOptions: AcpConfigOption[] = [];
   private globalAvailableCommands: Array<{ name: string; description: string }> = [];
   private defaultPermissionPolicy: SessionPermissionPolicy = "siyuan_readonly";
+  private defaultWorkspaceDirs: string[] = [];
 
   private activeSessionId: string | null = null;
   private sessions = new Map<string, SessionBucket>();
@@ -331,6 +338,7 @@ export class SessionStore {
           configOptions: this.globalConfigOptions,
           availableCommands: this.globalAvailableCommands,
           permissionPolicy: this.defaultPermissionPolicy,
+          workspaceDirs: this.defaultWorkspaceDirs,
         });
         this.sessions.set(targetSessionId, bucket);
       }
@@ -393,6 +401,7 @@ export class SessionStore {
       savedSessions: this.savedSessions,
       permissionPolicy: active.permissionPolicy,
       sessionAllowSiYuanWrites: active.sessionAllowSiYuanWrites,
+      workspaceDirs: [...active.workspaceDirs],
       runningSessionIds,
       pendingAttentionSessionIds,
       cachedSessionTitles,
@@ -450,6 +459,33 @@ export class SessionStore {
     const bucket = this.resolveBucket(targetSessionId);
     if (bucket.permissionPolicy === policy) return;
     bucket.permissionPolicy = policy;
+    if (this.isBucketActive(bucket)) {
+      this.emit();
+    }
+  }
+
+  setDefaultWorkspaceDirs(dirs: readonly string[]): void {
+    this.defaultWorkspaceDirs = [...dirs];
+    if (this.activeSessionId === null) {
+      this.defaultBucket.workspaceDirs = [...dirs];
+      this.emit();
+    }
+  }
+
+  getSessionWorkspaceDirs(sessionId?: string | null): string[] {
+    return [...this.resolveBucket(sessionId).workspaceDirs];
+  }
+
+  setSessionWorkspaceDirs(dirs: readonly string[], targetSessionId?: string): void {
+    const bucket = this.resolveBucket(targetSessionId);
+    const next = [...dirs];
+    if (
+      bucket.workspaceDirs.length === next.length &&
+      bucket.workspaceDirs.every((v, idx) => v === next[idx])
+    ) {
+      return;
+    }
+    bucket.workspaceDirs = next;
     if (this.isBucketActive(bucket)) {
       this.emit();
     }
@@ -611,6 +647,7 @@ export class SessionStore {
     resetMessages?: boolean;
     title?: string;
     permissionPolicy?: SessionPermissionPolicy;
+    workspaceDirs?: string[];
   }): void {
     const prevActive = this.getActiveBucket();
     if (params.configOptions && this.globalConfigOptions.length === 0) {
@@ -627,15 +664,17 @@ export class SessionStore {
         configOptions: params.configOptions ?? this.globalConfigOptions,
         availableCommands: this.globalAvailableCommands,
         permissionPolicy: params.permissionPolicy ?? this.defaultPermissionPolicy,
+        workspaceDirs: params.workspaceDirs ?? this.defaultWorkspaceDirs,
       });
     } else {
-      // Carry over kept messages, title, and per-session policy when rewinding into a fresh ACP session ID
+      // Carry over kept messages, title, per-session policy, and workspaces when rewinding
       target = {
         ...prevActive,
         sessionId: params.sessionId,
         sessionTitle: params.title ?? prevActive.sessionTitle,
         configOptions: cloneConfigOptions(params.configOptions ?? prevActive.configOptions),
         permissionPolicy: params.permissionPolicy ?? prevActive.permissionPolicy,
+        workspaceDirs: params.workspaceDirs ? [...params.workspaceDirs] : [...prevActive.workspaceDirs],
         activeAssistantId: null,
         isRunning: false,
         compactionNotice: null,

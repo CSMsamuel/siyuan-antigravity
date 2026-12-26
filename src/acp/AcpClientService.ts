@@ -21,16 +21,21 @@ import {
   TURN_RETRY_POLICY,
 } from "./networkResilience";
 import {
+  getIsolatedTempWorkingDir,
   isElectronDesktop,
+  isExistingDirectory,
   loadNodeModules,
   nodeStdioToWebStreams,
   resolveAgyBinary,
+  resolveRealPathSafe,
   resolveSafeWorkingDir,
 } from "./nodeRuntime";
 import type { AcpNotificationEvent } from "../ui/desktopNotifier";
 import {
   describePermissionToolCall,
   isSiYuanMcpCall,
+  normalizeFsPath,
+  normalizeWorkspaceDirs,
   shouldAutoApproveToolCall,
 } from "./permissionPolicy";
 import {
@@ -53,6 +58,9 @@ export class AcpClientService {
   private stderrBuffer = "";
   private connectingPromise: Promise<void> | null = null;
   private supportsSystemPromptAppend = false;
+  private supportsAdditionalDirectories = false;
+  /** Sessions whose workspace folder list changed mid-conversation and needs context sync on next prompt. */
+  private dirtyWorkspaceContextSessions = new Set<string>();
   /**
    * Fallback history seed only used if an older ACP backend doesn't support `systemPrompt.append`.
    */
@@ -119,16 +127,30 @@ export class AcpClientService {
     loadPrefix: (sessionId: string) => PersistedPrefixMessage[];
     savePrefix: (sessionId: string, messages: PersistedPrefixMessage[]) => void | Promise<void>;
   };
+  private workspacePersistence?: {
+    load: (sessionId: string) => string[];
+    save: (sessionId: string, dirs: string[]) => void | Promise<void>;
+  };
 
   constructor(
     private readonly settingsManager: SettingsManager,
     public readonly store: SessionStore,
   ) {
     this.store.setDefaultPermissionPolicy(this.getSafeDefaultPermissionPolicy());
+    this.store.setDefaultWorkspaceDirs(
+      normalizeWorkspaceDirs(this.settingsManager.get().defaultWorkspaceDirs),
+    );
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       window.addEventListener("online", this.handleBrowserOnline);
       window.addEventListener("offline", this.handleBrowserOffline);
     }
+  }
+
+  setWorkspacePersistence(persistence: {
+    load: (sessionId: string) => string[];
+    save: (sessionId: string, dirs: string[]) => void | Promise<void>;
+  }): void {
+    this.workspacePersistence = persistence;
   }
 
   setOnNotificationEvent(handler: (event: AcpNotificationEvent) => void): void {
@@ -173,6 +195,68 @@ export class AcpClientService {
     if (policy !== "allow_all") {
       this.store.setDefaultPermissionPolicy(policy);
       await this.settingsManager.update({ permissionPolicy: policy });
+    }
+  }
+
+  /**
+   * Updates mounted workspace folder(s) strictly for the target session (empty list = no workspace folder /
+   * isolated SiYuan-only mode) without affecting any other concurrent or background sessions.
+   * Also persists the choice as the default for newly created sessions.
+   *
+   * If the active session has no messages yet and is connected, silently recreates the empty ACP session
+   * so `cwd` and `additionalDirectories` bind natively right from turn 1.
+   */
+  async setSessionWorkspaceDirs(
+    dirs: readonly string[],
+    explicitSessionId?: string,
+  ): Promise<{ appliedMode: "session_recreated" | "active_updated"; workspaceDirs: string[] }> {
+    const normalized = normalizeWorkspaceDirs(dirs);
+    const activeState = this.store.getState();
+    const targetSid = explicitSessionId || activeState.sessionId || undefined;
+    const isTargetingActive = !explicitSessionId || explicitSessionId === activeState.sessionId;
+
+    this.store.setSessionWorkspaceDirs(normalized, targetSid);
+    this.store.setDefaultWorkspaceDirs(normalized);
+    await this.settingsManager.update({ defaultWorkspaceDirs: normalized });
+
+    if (targetSid) {
+      void Promise.resolve(this.workspacePersistence?.save(targetSid, normalized)).catch(() => {});
+    }
+
+    if (
+      isTargetingActive &&
+      this.connection &&
+      activeState.connectionState === "connected" &&
+      !activeState.isRunning &&
+      activeState.messages.length === 0
+    ) {
+      const oldSid = activeState.sessionId;
+      const keepPolicy = activeState.permissionPolicy;
+      const newSid = await this.createNewSession({
+        resetMessages: true,
+        workspaceDirs: normalized,
+        preservePolicy: keepPolicy,
+      });
+      if (oldSid && oldSid !== newSid) {
+        this.store.removeCachedSession(oldSid);
+      }
+      return { appliedMode: "session_recreated", workspaceDirs: normalized };
+    }
+
+    if (targetSid) {
+      this.dirtyWorkspaceContextSessions.add(targetSid);
+    }
+    return { appliedMode: "active_updated", workspaceDirs: normalized };
+  }
+
+  private isIsolatedTempPath(dirPath?: string): boolean {
+    if (!dirPath || !isElectronDesktop()) return false;
+    try {
+      const iso = normalizeFsPath(getIsolatedTempWorkingDir()).toLowerCase();
+      const target = normalizeFsPath(dirPath).toLowerCase();
+      return Boolean(iso && target && iso === target);
+    } catch {
+      return false;
     }
   }
 
@@ -525,6 +609,10 @@ export class AcpClientService {
       this.supportsSystemPromptAppend = Boolean(
         initRes?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append,
       );
+      this.supportsAdditionalDirectories = Boolean(
+        initRes?.agentCapabilities?.sessionCapabilities?.additionalDirectories ||
+          initRes?.agentCapabilities?.session_capabilities?.additionalDirectories,
+      );
 
       const agentInfo = initRes?.agentInfo;
       this.store.setAgentInfo(
@@ -683,7 +771,13 @@ export class AcpClientService {
   }
 
   async createNewSession(
-    options: { resetMessages?: boolean; preserveTitle?: boolean; historySeed?: string | null } = {},
+    options: {
+      resetMessages?: boolean;
+      preserveTitle?: boolean;
+      historySeed?: string | null;
+      workspaceDirs?: string[];
+      preservePolicy?: SessionPermissionPolicy;
+    } = {},
   ): Promise<string> {
     if (!this.connection) {
       throw new Error("服务尚未连接");
@@ -691,7 +785,19 @@ export class AcpClientService {
     const resetMessages = options.resetMessages ?? true;
     const prevState = this.store.getState();
     const settings = this.settingsManager.get();
-    const safeCwd = resolveSafeWorkingDir(settings.workingDir);
+    const rawWorkspaces =
+      options.workspaceDirs !== undefined
+        ? options.workspaceDirs
+        : resetMessages
+          ? settings.defaultWorkspaceDirs
+          : prevState.workspaceDirs;
+    const normalizedWorkspaces = normalizeWorkspaceDirs(rawWorkspaces);
+    const validWorkspaces = isElectronDesktop()
+      ? normalizedWorkspaces.filter((d) => isExistingDirectory(d))
+      : normalizedWorkspaces;
+    const effectiveCwd =
+      validWorkspaces.length > 0 ? validWorkspaces[0] : resolveSafeWorkingDir();
+    const extraDirs = validWorkspaces.slice(1);
     const customInst = settings.customInstructions.trim();
 
     const appendParts: string[] = [
@@ -699,6 +805,11 @@ export class AcpClientService {
         "当用户要求整理、总结、撰写笔记或研究报告时，优先在对话中直接呈现或通过 siyuan_workspace 写入思源笔记（除非用户明确要求操作本地磁盘文件）；" +
         "若在 Plan 模式下生成了 implementation_plan.md 等成果物文档，前端插件会自动展示卡片并支持 /artifact 审阅与一键批准执行。",
     ];
+    if (validWorkspaces.length > 0) {
+      appendParts.push(
+        `当前会话已挂载本地工作文件夹：${validWorkspaces.join("、")}。当用户要求阅读、检索或修改这些目录中的文件时，可直接操作这些工作文件夹，同时继续支持通过 siyuan_workspace 与思源笔记协同。`,
+      );
+    }
     if (customInst) {
       appendParts.push(
         `以下是用户在思源 Antigravity 插件设置中配置的个人长期偏好，请在本次对话中遵循：\n${customInst}`,
@@ -709,9 +820,12 @@ export class AcpClientService {
     }
 
     const sessionNewParams: Record<string, unknown> = {
-      cwd: safeCwd,
+      cwd: effectiveCwd,
       mcpServers: [],
     };
+    if (this.supportsAdditionalDirectories && extraDirs.length > 0) {
+      sessionNewParams.additionalDirectories = extraDirs;
+    }
     if (this.supportsSystemPromptAppend && appendParts.length > 0) {
       sessionNewParams._meta = {
         antigravity: {
@@ -738,10 +852,11 @@ export class AcpClientService {
       this.pendingHistorySeed = options.historySeed;
     }
 
-    const initialPolicy = resetMessages
-      ? this.getSafeDefaultPermissionPolicy()
-      : prevState.permissionPolicy;
+    const initialPolicy =
+      options.preservePolicy ??
+      (resetMessages ? this.getSafeDefaultPermissionPolicy() : prevState.permissionPolicy);
 
+    this.dirtyWorkspaceContextSessions.delete(res.sessionId);
     this.store.setSessionInitialized({
       sessionId: res.sessionId,
       configOptions,
@@ -749,7 +864,11 @@ export class AcpClientService {
       resetMessages,
       title: options.preserveTitle ? prevState.sessionTitle : "新对话",
       permissionPolicy: initialPolicy,
+      workspaceDirs: validWorkspaces,
     });
+    void Promise.resolve(this.workspacePersistence?.save(res.sessionId, validWorkspaces)).catch(
+      () => {},
+    );
 
     if (resetMessages) {
       await this.applyPreferredConfigOptions(res.sessionId, configOptions);
@@ -814,6 +933,9 @@ export class AcpClientService {
             title: s.title ? String(s.title) : undefined,
             updatedAt: s.updatedAt ? String(s.updatedAt) : undefined,
             cwd: s.cwd ? String(s.cwd) : undefined,
+            additionalDirectories: Array.isArray(s.additionalDirectories)
+              ? s.additionalDirectories.map((d: any) => String(d)).filter(Boolean)
+              : undefined,
           }))
         : [];
       this.store.setSavedSessions(
@@ -837,8 +959,28 @@ export class AcpClientService {
       return;
     }
 
-    const settings = this.settingsManager.get();
-    const safeCwd = resolveSafeWorkingDir(settings.workingDir);
+    const savedSummary = this.store
+      .getState()
+      .savedSessions.find((s) => s.sessionId === sessionId);
+    const persistedWorkspaces = normalizeWorkspaceDirs(this.workspacePersistence?.load(sessionId));
+    const summaryWorkspaces = normalizeWorkspaceDirs([
+      ...(savedSummary?.cwd && !this.isIsolatedTempPath(savedSummary.cwd) ? [savedSummary.cwd] : []),
+      ...(savedSummary?.additionalDirectories || []),
+    ]);
+    const restoredWorkspaces =
+      persistedWorkspaces.length > 0 ? persistedWorkspaces : summaryWorkspaces;
+    const validRestored = isElectronDesktop()
+      ? restoredWorkspaces.filter((d) => isExistingDirectory(d))
+      : restoredWorkspaces;
+
+    const loadCwdCandidate = savedSummary?.cwd || validRestored[0];
+    const effectiveLoadCwd =
+      loadCwdCandidate && (!isElectronDesktop() || isExistingDirectory(loadCwdCandidate))
+        ? loadCwdCandidate
+        : resolveSafeWorkingDir();
+    const loadExtraDirs = validRestored.filter(
+      (d) => normalizeFsPath(d).toLowerCase() !== normalizeFsPath(effectiveLoadCwd).toLowerCase(),
+    );
 
     this.pendingHistorySeed = null;
     this.store.setSessionInitialized({
@@ -846,17 +988,22 @@ export class AcpClientService {
       resetMessages: true,
       title: title || "加载中...",
       permissionPolicy: this.getSafeDefaultPermissionPolicy(),
+      workspaceDirs: validRestored,
     });
     this.store.setSessionLoadingHistory(true, sessionId);
 
     const savedTimestamps = this.timestampPersistence?.load(sessionId);
     const savedPrefix = this.timestampPersistence?.loadPrefix(sessionId);
     try {
-      const res: any = await this.connection.agent.request("session/load", {
+      const loadParams: Record<string, unknown> = {
         sessionId,
-        cwd: safeCwd,
+        cwd: effectiveLoadCwd,
         mcpServers: [],
-      });
+      };
+      if (this.supportsAdditionalDirectories && loadExtraDirs.length > 0) {
+        loadParams.additionalDirectories = loadExtraDirs;
+      }
+      const res: any = await this.connection.agent.request("session/load", loadParams);
       this.store.finalizeLoadedSession(sessionId, savedTimestamps, savedPrefix);
       if (res?.configOptions) {
         this.store.setConfigOptions(normalizeConfigOptions(res.configOptions), sessionId);
@@ -1075,6 +1222,23 @@ export class AcpClientService {
           `</user_custom_instructions>`,
       );
       this.lastInjectedCustomInstructions.set(sessionId, customInst);
+    }
+    if (this.dirtyWorkspaceContextSessions.has(sessionId)) {
+      this.dirtyWorkspaceContextSessions.delete(sessionId);
+      const activeWorkspaces = this.store.getSessionWorkspaceDirs(sessionId);
+      if (activeWorkspaces.length > 0) {
+        promptSegments.push(
+          `<session_workspace_folders>\n` +
+            `用户已更新当前会话的工作文件夹为：${activeWorkspaces.join("、")}。后续如涉及本地文件读写，请以这些目录为准。\n` +
+            `</session_workspace_folders>`,
+        );
+      } else {
+        promptSegments.push(
+          `<session_workspace_folders>\n` +
+            `用户已取消挂载本地工作文件夹，当前会话恢复为仅思源笔记模式。\n` +
+            `</session_workspace_folders>`,
+        );
+      }
     }
     if (this.pendingHistorySeed) {
       promptSegments.push(this.pendingHistorySeed);
@@ -1437,14 +1601,17 @@ export class AcpClientService {
       ? this.resolveParentSessionId(params.sessionId)
       : params.sessionId;
     const sessionPolicy = this.store.getSessionPermissionPolicy(routedSessionId);
+    const sessionWorkspaces = this.store.getSessionWorkspaceDirs(routedSessionId);
 
-    // Evaluate this session's isolated permission policy + per-session SiYuan write grant
+    // Evaluate this session's isolated permission policy + per-session SiYuan write grant + mounted workspaces
     if (
       allowOption &&
       shouldAutoApproveToolCall(
         sessionPolicy,
         toolCall,
         this.store.getSessionAllowSiYuanWrites(routedSessionId),
+        sessionWorkspaces,
+        { resolveRealPath: resolveRealPathSafe },
       )
     ) {
       return {
