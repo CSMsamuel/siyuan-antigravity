@@ -2949,12 +2949,6 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
   color: var(--b3-theme-on-background);
 }
 
-.agy-setting-inline-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .agy-slash-popover {
   position: absolute;
   left: 0;
@@ -3249,6 +3243,7 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
 
 .agy-setting-section-title {
   width: 100%;
+  box-sizing: border-box;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.03em;
@@ -3259,6 +3254,7 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
 
 .agy-setting-textarea {
   width: 100%;
+  box-sizing: border-box;
   min-height: 76px;
   resize: vertical;
   line-height: 1.5;
@@ -3267,6 +3263,7 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
 
 .agy-setting-env-wrap {
   width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3274,6 +3271,7 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
 }
 
 .agy-setting-env-status {
+  box-sizing: border-box;
   padding: 8px 10px;
   border-radius: 7px;
   border: 1px solid var(--b3-border-color);
@@ -3347,15 +3345,26 @@ html[data-theme-mode="dark"] .agy-callout-caution { --agy-callout-bg: rgba(239, 
   align-items: center;
   gap: 6px;
   width: 200px;
-}
-
-.agy-setting-inline-row .b3-select {
-  flex: 1;
-  min-width: 0;
-}
-
-.agy-setting-test-btn {
+  max-width: 100%;
   flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.agy-setting-inline-row > .b3-select,
+.agy-setting-inline-row > .b3-text-field,
+.b3-label .agy-setting-inline-row > .b3-select,
+.b3-label .agy-setting-inline-row > .b3-text-field {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.agy-setting-inline-btn,
+.b3-label .agy-setting-inline-row > .agy-setting-inline-btn {
+  flex-shrink: 0;
+  min-width: 0;
   padding: 4px 10px;
   white-space: nowrap;
 }

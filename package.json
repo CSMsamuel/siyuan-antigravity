@@ -1,6 +1,6 @@
 {
   "name": "siyuan-antigravity",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Embed Google Antigravity into SiYuan Note sidebar via Agent Client Protocol (ACP) without Gemini API keys.",
   "license": "MIT",

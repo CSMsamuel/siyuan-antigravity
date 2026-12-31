@@ -502,7 +502,7 @@ export default class SiYuanAntigravityPlugin extends Plugin {
     });
 
     const notifyWrap = document.createElement("div");
-    notifyWrap.className = "agy-setting-inline-row fn__flex-center";
+    notifyWrap.className = "agy-setting-inline-row fn__flex-center fn__size200";
     const notifySelect = document.createElement("select");
     notifySelect.className = "b3-select";
     for (const opt of DESKTOP_NOTIFICATION_OPTIONS) {
@@ -519,7 +519,7 @@ export default class SiYuanAntigravityPlugin extends Plugin {
     });
     const testNotifyBtn = document.createElement("button");
     testNotifyBtn.type = "button";
-    testNotifyBtn.className = "b3-button b3-button--outline agy-setting-test-btn";
+    testNotifyBtn.className = "b3-button b3-button--outline agy-setting-inline-btn";
     testNotifyBtn.textContent = "测试";
     testNotifyBtn.addEventListener("click", () => {
       void this.desktopNotifier.sendTestNotification().then((res) => {
@@ -694,15 +694,15 @@ export default class SiYuanAntigravityPlugin extends Plugin {
     envWrap.append(envStatusEl, envBtns);
 
     const cwdWrap = document.createElement("div");
-    cwdWrap.className = "agy-setting-inline-wrap";
+    cwdWrap.className = "agy-setting-inline-row fn__flex-center fn__size200";
 
     const cwdInput = document.createElement("input");
-    cwdInput.className = "b3-text-field fn__flex-center fn__size200";
-    cwdInput.placeholder = "留空则不使用工作文件夹";
+    cwdInput.className = "b3-text-field";
+    cwdInput.placeholder = "留空不使用";
 
     const pickCwdBtn = document.createElement("button");
     pickCwdBtn.type = "button";
-    pickCwdBtn.className = "b3-button b3-button--outline fn__flex-center";
+    pickCwdBtn.className = "b3-button b3-button--outline agy-setting-inline-btn";
     pickCwdBtn.textContent = "选择";
     pickCwdBtn.addEventListener("click", () => {
       void pickLocalDirectory(cwdInput.value.trim() || undefined)
